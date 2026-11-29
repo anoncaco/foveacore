@@ -743,6 +743,10 @@ flowchart TD
 - `z_sem^v = normalize(P_v(z_struct^v))`, `z_sem^t = normalize(P_t(z_struct^t))`
 - `ConceptRecord = { concept_id, semantic_prototype, visual_views, text_views, attributes, typed_relations, evidence, confidence, provenance }`
 - 정렬 손실: `L_align`(multi-positive 양방향 대조) + `L_relation`(속성·관계 보존) + `L_structure` + `L_variance`. 동음이의어·상충 사실은 덮어쓰지 않고 별도 가설/출처로 보존(상세 데이터 통제는 **제IV편 부록 7**). **V11(공통 개념 공간)** 제공.
+- **기본 semantic encoder 경계:** 기본 공통 의미 공간은 감각별 구조 인코더와 학습형 `P_v/P_t` 정렬 투영으로 직접 구현한다. `SemanticEncoder`는 `encode_image`, `encode_text`, `project`, `dimension`, `provenance/model_revision`을 공통 인터페이스로 제공해 백엔드를 교체할 수 있도록 한다.
+- **선택형 비교군:** `google/embeddinggemma-2`(텍스트+이미지 440M, 네이티브 768차원, Apache 2.0)는 frozen baseline 또는 선택형 semantic adapter로만 평가한다. 핵심 인지 코어를 대체하지 않으며, `phase9_semantic` optional dependency로 Phase 9에서만 설치한다.
+- **채택 조건:** 이름을 가린 신규 개념 실험을 통한 사전학습 지식 통제, H7/H8과 동일한 평가·투영 인터페이스, 1B/4GB 및 FP32/bf16의 VRAM/RAM 측정, 모델 revision·전처리·dtype·seed 기록을 모두 통과해야 선택형 어댑터로 채택한다.
+- **호환성 정책:** semantic backend 변경 시 기존 임베딩과 호환되지 않으므로 `P_v/P_t`, `semantic_prototype`, 벡터 인덱스와 개념 기억을 재학습·재생성하고 재색인한다.
 
 ---
 
@@ -862,11 +866,12 @@ python -m foveacore render_language --config configs/phase13.yaml --packet <pack
 
 직접 구현하면 시간이 많이 드는 **계측·평가·렌더링 기반 모듈은 검증된 오픈소스를 통합**하고, **실험 통제와 연구 가설에 직결되는 코어 로직만 직접 구현**하는 하이브리드 전략을 적용합니다. 단, `Phase 0~7`의 LLM/텍스트 라이브러리 미설치 원칙이 깨지지 않도록 `pyproject.toml`에서 `[project.optional-dependencies]`로 확장 의존성을 완전히 분리합니다.
 
-| 도입 방식 | 대상 영역 (Phase) | GitHub 오픈소스 프로젝트 | FoveaCore 적용 범위 및 통제 경계 |
+| 도입 방식 | 대상 영역 (Phase) | 오픈소스 프로젝트·모델 | FoveaCore 적용 범위 및 통제 경계 |
 |---|---|---|---|
 | **그대로 통합** | FLOPs 보조 계측 (0, 1, 6, 7) | `facebookresearch/fvcore` | `FlopCountAnalysis`로 레이어별 FLOPs 보조 측정 (파라미터 `data_ptr` 중복 제거·1B/4GB 검증은 자체 계측기 유지) |
 | **그대로 통합** | OOD·불확실성 지표 (4, 6) | `kkirchheim/pytorch-ood` | `AUROC`·`AURC` 계산 및 OOD 대조군 비교 지표에 표준 메트릭으로 활용 |
 | **그대로 통합** | 로컬 LLM·JSON 강제 (11~12) | `ollama/ollama`, `dottxt-ai/outlines` | A안 단방향 렌더러 서빙 및 `SemanticPacket` JSON 스키마 100% 강제 (**`phase8_llm` 선택 의존성으로 분리, Phase 0~7 설치 금지**) |
+| **선택형 baseline/adapter** | 공통 의미 공간 (9) | `google/embeddinggemma-2` | Apache 2.0, 텍스트+이미지 440M/768d. `phase9_semantic` optional dependency로만 설치하며 frozen baseline 또는 semantic adapter 평가에 한정한다. Phase 0~7 코어 의존성과 핵심 인지 코어 대체를 금지하며, 채택·재학습·재색인 조건은 Phase 9 계약을 따른다. |
 | **발췌·참고 이식** | 에피소드·프로토타입 (3, 6) | `sicara/easy-few-shot-learning` | 전체 프레임워크 대신 `TaskSampler`·`B4` Prototypical Net 대조군 유틸리티만 경량 이식 |
 | **발췌·참고 이식** | 지속 학습·망각 지표 (5, 6, 12) | `ContinualAI/avalanche` | 전체 Trainer를 쓰면 `Test-Then-Train`·`quarantine.json` 루프와 충돌하므로 Replay 아이디어 및 $F_t$·`BWT` 지표만 참고 |
 | **수식·구조 참고** | 중심와·시선 이동 (1~2, 7) | `nblauch/fovi`, `kevinzakka/recurrent-visual-attention` | 무거운 커널 의존성(CuPy/Warp 등)을 배제하고 중심와 샘플링 수식과 Translated MNIST 검증 구조만 참고 |
