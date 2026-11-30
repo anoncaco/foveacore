@@ -4,6 +4,7 @@
 클래스·writer·source 메타데이터는 후속 validator 전용 저장소에서 관리합니다.
 """
 
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
@@ -11,6 +12,8 @@ from types import MappingProxyType
 from typing import Any
 
 SCHEMA_VERSION = "1.0"
+
+_MODEL_VERSION_RE = re.compile(r"^[vV]?\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$")
 
 
 class _StringEnum(str, Enum):
@@ -51,6 +54,8 @@ class ExecutionProtocol(_StringEnum):
 
 
 SPLIT_NAMES = frozenset(split.value for split in SplitName)
+SYNTHETIC_SPLIT_NAMES = frozenset({"train", "dev", "test"})
+METADATA_SPLIT_NAMES = SPLIT_NAMES | SYNTHETIC_SPLIT_NAMES
 SEALED_LEVELS = frozenset(level.value for level in SealLevel)
 EXECUTION_MODES = frozenset(mode.value for mode in ExecutionMode)
 EXECUTION_PROTOCOLS = frozenset(protocol.value for protocol in ExecutionProtocol)
@@ -107,10 +112,25 @@ PUBLIC_ENTRY_FIELDS = frozenset(
     {"sample_id", "split_name", "sha256", "phash", "sealed_level"}
 )
 FORBIDDEN_PUBLIC_ENTRY_FIELDS = frozenset(
-    {"label", "class_id", "writer_id", "alphabet_id", "source_id"}
+    {
+        "label",
+        "class_id",
+        "writer_id",
+        "alphabet_id",
+        "source_id",
+        "structure_id",
+        "style_id",
+    }
 )
 VALIDATION_METADATA_FIELDS = frozenset(
-    {"class_id", "writer_id", "alphabet_id", "source_id"}
+    {
+        "class_id",
+        "writer_id",
+        "alphabet_id",
+        "source_id",
+        "structure_id",
+        "style_id",
+    }
 )
 FREEZE_HASH_FIELDS = (
     "data_split_hash",
@@ -380,6 +400,7 @@ class EvaluationGrant:
     evaluation_id: str
     phase: int
     approved_splits: frozenset[str]
+    model_version: str = "1.0"
 
     def __post_init__(self):
         object.__setattr__(
@@ -394,12 +415,18 @@ class EvaluationGrant:
         if unknown:
             raise SchemaError(f"알 수 없는 승인 split: {sorted(unknown)}")
         object.__setattr__(self, "approved_splits", splits)
+        model_version = _required_string(self.model_version, "model_version")
+        if _MODEL_VERSION_RE.fullmatch(model_version) is None:
+            raise SchemaError(
+                "model_version은(는) ^[vV]?\\d+(?:\\.\\d+)*(?:[-+][0-9A-Za-z.-]+)?$ 형식이어야 합니다."
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "evaluation_id": self.evaluation_id,
             "phase": self.phase,
             "approved_splits": sorted(self.approved_splits),
+            "model_version": self.model_version,
         }
 
 
@@ -484,6 +511,7 @@ class LabelAccessRequest:
                 evaluation_id=grant.get("evaluation_id"),
                 phase=grant.get("phase"),
                 approved_splits=grant.get("approved_splits", ()),
+                model_version=grant.get("model_version", "1.0"),
             )
         return cls(
             execution_mode=data["execution_mode"],
@@ -495,6 +523,49 @@ class LabelAccessRequest:
             approved_stream_ids=data.get("approved_stream_ids", ()),
             query_ids=data.get("query_ids", ()),
             evaluation_grant=grant,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class CalibrationRequest:
+    """non_digit_dev 읽기 전용 개발 보정 요청."""
+
+    split_name: str
+    sample_ids: frozenset[str]
+    query_ids: frozenset[str] = frozenset()
+
+    def __post_init__(self):
+        object.__setattr__(
+            self,
+            "split_name",
+            _enum_value(SplitName, self.split_name, "split_name"),
+        )
+        object.__setattr__(
+            self, "sample_ids", _id_set(self.sample_ids, "sample_ids")
+        )
+        object.__setattr__(
+            self, "query_ids", _id_set(self.query_ids, "query_ids")
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "split_name": self.split_name,
+            "sample_ids": sorted(self.sample_ids),
+            "query_ids": sorted(self.query_ids),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> "CalibrationRequest":
+        if not isinstance(data, Mapping):
+            raise SchemaError("CalibrationRequest 데이터는 mapping이어야 합니다.")
+        required = {"split_name", "sample_ids"}
+        missing = required.difference(data)
+        if missing:
+            raise SchemaError(f"CalibrationRequest 필수 필드 누락: {sorted(missing)}")
+        return cls(
+            split_name=data["split_name"],
+            sample_ids=data["sample_ids"],
+            query_ids=data.get("query_ids", ()),
         )
 
 
@@ -528,6 +599,7 @@ class AccessDecision:
 
 __all__ = [
     "AccessDecision",
+    "CalibrationRequest",
     "DISJOINT_GROUPS",
     "DISJOINT_RULES",
     "EvaluationGrant",
@@ -540,6 +612,7 @@ __all__ = [
     "FreezeManifest",
     "LEGACY_DISJOINT_RULES",
     "LabelAccessRequest",
+    "METADATA_SPLIT_NAMES",
     "OOD_TRANSFER_DISJOINT_RULES",
     "OOD_TRANSFER_SPLITS",
     "P2_SPLITS",
@@ -554,5 +627,6 @@ __all__ = [
     "SplitEntry",
     "SplitManifest",
     "SplitName",
+    "SYNTHETIC_SPLIT_NAMES",
     "VALIDATION_METADATA_FIELDS",
 ]

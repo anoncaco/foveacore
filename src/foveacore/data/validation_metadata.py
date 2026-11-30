@@ -10,7 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from foveacore.data.schema import (
-    SPLIT_NAMES,
+    METADATA_SPLIT_NAMES,
+    SYNTHETIC_SPLIT_NAMES,
     VALIDATION_METADATA_FIELDS,
     SchemaError,
     _enum_value,
@@ -31,13 +32,22 @@ class ValidationMetadata:
     writer_id: str | None
     alphabet_id: str | None
     source_id: str
+    structure_id: str | None = None
+    style_id: str | None = None
 
     def __post_init__(self):
-        object.__setattr__(
-            self,
-            "split_name",
-            _enum_value(SplitName, self.split_name, "split_name"),
-        )
+        if self.split_name in SYNTHETIC_SPLIT_NAMES:
+            object.__setattr__(
+                self,
+                "split_name",
+                _required_string(self.split_name, "split_name"),
+            )
+        else:
+            object.__setattr__(
+                self,
+                "split_name",
+                _enum_value(SplitName, self.split_name, "split_name"),
+            )
         object.__setattr__(
             self, "sample_id", _required_string(self.sample_id, "sample_id")
         )
@@ -55,6 +65,10 @@ class ValidationMetadata:
                 "alphabet_id",
                 _required_string(self.alphabet_id, "alphabet_id"),
             )
+        for name in ("structure_id", "style_id"):
+            value = getattr(self, name)
+            if value is not None:
+                object.__setattr__(self, name, _required_string(value, name))
 
     def to_dict(self) -> dict:
         return {
@@ -64,6 +78,8 @@ class ValidationMetadata:
             "writer_id": self.writer_id,
             "alphabet_id": self.alphabet_id,
             "source_id": self.source_id,
+            "structure_id": self.structure_id,
+            "style_id": self.style_id,
         }
 
     @classmethod
@@ -78,6 +94,8 @@ class ValidationMetadata:
                 writer_id=data.get("writer_id"),
                 alphabet_id=data.get("alphabet_id"),
                 source_id=data["source_id"],
+                structure_id=data.get("structure_id"),
+                style_id=data.get("style_id"),
             )
         except KeyError as exc:
             raise ValidationMetadataError(
@@ -158,7 +176,7 @@ class ValidationMetadataStore:
         return (split_name, sample_id) in self._records
 
     def values_for_split(self, split_name: str) -> tuple[ValidationMetadata, ...]:
-        if split_name not in SPLIT_NAMES:
+        if split_name not in METADATA_SPLIT_NAMES:
             raise ValidationMetadataError(f"알 수 없는 split_name: {split_name}")
         return tuple(
             record

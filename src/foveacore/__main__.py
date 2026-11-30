@@ -15,6 +15,7 @@ from foveacore.data.mnist import (
     verify_mnist_checksums,
 )
 from foveacore.data.ood_validator import OODValidator
+from foveacore.data.schema import SYNTHETIC_SPLIT_NAMES
 from foveacore.data.seal_guard import SEALED_SPLITS, validate_sealed_policy
 from foveacore.data.splits import (
     SPLIT_NAMES,
@@ -24,6 +25,7 @@ from foveacore.data.splits import (
     validate_combined_split_manifest,
     validate_split_ids_disjoint,
     validate_split_manifest,
+    validate_synthetic_splits,
 )
 from foveacore.data.validation_metadata import (
     ValidationMetadataError,
@@ -86,6 +88,34 @@ def _validate_data_integrity(out_dir: Path) -> tuple[list[str], list[str]]:
     errors.extend(v.validate_disjoint())
     errors.extend(v.validate_cross_split_image_duplicates())
     warnings.extend(v.validate_alphabet_overlap())
+
+    if metadata_store is not None:
+        synthetic_manifests: dict[str, dict] = {}
+        synthetic_samples: dict[str, list[dict]] = {}
+        has_synthetic_records = False
+        for split_name in sorted(SYNTHETIC_SPLIT_NAMES):
+            records = metadata_store.values_for_split(split_name)
+            if records:
+                has_synthetic_records = True
+            synthetic_manifests[split_name] = {
+                "entries": [
+                    {"sample_id": record.sample_id} for record in records
+                ]
+            }
+            synthetic_samples[split_name] = [
+                {
+                    "sample_id": record.sample_id,
+                    "structure_id": record.structure_id,
+                    "style_id": record.style_id,
+                }
+                for record in records
+            ]
+        if has_synthetic_records:
+            synthetic_validator = OODValidator(
+                synthetic_manifests, metadata_store
+            )
+            errors.extend(synthetic_validator.validate_synthetic_structure_groups())
+            errors.extend(validate_synthetic_splits(synthetic_samples))
 
     return errors, warnings
 

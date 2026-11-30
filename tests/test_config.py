@@ -4,7 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from foveacore.config import load_phase0_config, validate_phase0_config
+from foveacore.config import (
+    PRETRAINING_POLICY_CONTRACTS,
+    load_phase0_config,
+    validate_phase0_config,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = PROJECT_ROOT / "configs" / "phase0.yaml"
@@ -191,9 +195,69 @@ def test_official_scope_5way_rejected_for_all_protocols(protocol):
 def test_official_scope_10way_passes_for_all_protocols(protocol):
     cfg = _load_valid_config()
     cfg["experiment_protocol"] = protocol
+    if protocol == "REFERENCE_P3":
+        cfg["pretraining_policy"] = "P3"
+    else:
+        cfg["pretraining_policy"] = "P1"
     cfg["smoke"]["scope"] = "phase0_full_smoke"
     cfg["smoke"]["way"] = 10
     cfg["datasets"]["support_per_episode"] = 10
+    assert validate_phase0_config(cfg) == []
+
+
+def test_pretraining_policy_contracts_roles():
+    contracts = PRETRAINING_POLICY_CONTRACTS
+    assert contracts["P1"]["role"] == "primary"
+    assert contracts["P1"]["h1_h6_evidence"] is True
+    for policy in ("P0", "P2"):
+        assert contracts[policy]["role"] == "auxiliary"
+        assert contracts[policy]["h1_h6_evidence"] is False
+    assert contracts["P3"]["role"] == "reference_upper_bound"
+    assert contracts["P3"]["h1_h6_evidence"] is False
+
+
+@pytest.mark.parametrize("protocol", ["STRICT_1SHOT", "CONTINUAL"])
+def test_policy_p3_rejects_non_reference_protocols(protocol):
+    cfg = _load_valid_config()
+    cfg["pretraining_policy"] = "P3"
+    cfg["experiment_protocol"] = protocol
+    errors = validate_phase0_config(cfg)
+    assert any("P3" in error and "비혼합" in error for error in errors)
+
+
+@pytest.mark.parametrize("policy", ["P0", "P1", "P2"])
+def test_reference_p3_rejects_non_p3_policy(policy):
+    cfg = _load_valid_config()
+    cfg["experiment_protocol"] = "REFERENCE_P3"
+    cfg["pretraining_policy"] = policy
+    errors = validate_phase0_config(cfg)
+    assert any("P3" in error and "비혼합" in error for error in errors)
+
+
+def test_policy_p3_with_reference_p3_passes():
+    cfg = _load_valid_config()
+    cfg["pretraining_policy"] = "P3"
+    cfg["experiment_protocol"] = "REFERENCE_P3"
+    assert validate_phase0_config(cfg) == []
+
+
+def test_main_stream_44990_passes():
+    cfg = _load_valid_config()
+    cfg["datasets"]["main_stream"] = 44990
+    assert validate_phase0_config(cfg) == []
+
+
+def test_main_stream_35000_rejected():
+    cfg = _load_valid_config()
+    cfg["datasets"]["main_stream"] = 35000
+    errors = validate_phase0_config(cfg)
+    assert any("datasets.main_stream" in error for error in errors)
+
+
+def test_continual_with_p1_passes():
+    cfg = _load_valid_config()
+    cfg["experiment_protocol"] = "CONTINUAL"
+    cfg["pretraining_policy"] = "P1"
     assert validate_phase0_config(cfg) == []
 
 

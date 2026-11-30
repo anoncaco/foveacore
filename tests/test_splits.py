@@ -126,9 +126,9 @@ def test_build_all_mnist_splits(tmp_path: Path):
 
     assert set(first) == set(second) == SPLIT_NAMES
     expected_counts = {
-        "support_pool": 10_000,
+        "support_pool": 10,
         "dev_stream": 15_000,
-        "main_stream": 35_000,
+        "main_stream": 44_990,
         "official_test": 7_000,
         "reserved_sealed": 3_000,
     }
@@ -143,6 +143,20 @@ def test_build_all_mnist_splits(tmp_path: Path):
         for entry in manifest["entries"]
     ]
     assert len(sample_ids) == len(set(sample_ids)) == 70_000
+    train_ids = [
+        entry["sample_id"]
+        for split_name in ("support_pool", "dev_stream", "main_stream")
+        for entry in first[split_name]["entries"]
+    ]
+    assert len(train_ids) == len(set(train_ids)) == 60_000
+    support_ids = {
+        entry["sample_id"] for entry in first["support_pool"]["entries"]
+    }
+    dev_ids = {entry["sample_id"] for entry in first["dev_stream"]["entries"]}
+    main_ids = {entry["sample_id"] for entry in first["main_stream"]["entries"]}
+    assert support_ids.isdisjoint(dev_ids)
+    assert support_ids.isdisjoint(main_ids)
+    assert dev_ids.isdisjoint(main_ids)
 
     first_assignment = {
         entry["sample_id"]: split_name
@@ -161,6 +175,9 @@ def test_build_all_mnist_splits(tmp_path: Path):
     second_vault = GroundTruthVault.load(second_out / "ground_truth_vault.json")
     all_ids = frozenset(sample_ids)
     assert first_vault._read_labels(all_ids) == second_vault._read_labels(all_ids)
+    support_labels = first_vault._read_labels(frozenset(support_ids))
+    assert len(support_labels) == 10
+    assert sorted(support_labels.values()) == [str(class_id) for class_id in range(10)]
 
 
 def _mock_small_mnist(monkeypatch):
