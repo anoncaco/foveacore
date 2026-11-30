@@ -4,7 +4,11 @@ import pytest
 
 from foveacore.data.ood_validator import OODValidator
 from foveacore.data.schema import OOD_TRANSFER_DISJOINT_RULES
-from foveacore.data.splits import build_split_manifest, validate_split_ids_disjoint
+from foveacore.data.splits import (
+    build_split_manifest,
+    validate_split_ids_disjoint,
+    validate_split_manifest,
+)
 from foveacore.data.validation_metadata import (
     ValidationMetadata,
     ValidationMetadataError,
@@ -217,6 +221,22 @@ def test_duplicate_image_within_one_split_is_rejected():
     manifest["entries"][1]["sha256"] = manifest["entries"][0]["sha256"]
     errors = OODValidator({"support_pool": manifest}).validate_cross_split_image_duplicates()
     assert any("이미지 SHA-256 중복" in error for error in errors)
+
+
+def test_duplicate_sample_id_within_one_split_is_rejected():
+    manifest = _manifest("support_pool", ["s1", "s1"])
+
+    assert any("중복 sample_id" in error for error in validate_split_manifest(manifest))
+
+
+def test_clean_manifests_pass_duplicate_checks():
+    manifests = {
+        "support_pool": _manifest("support_pool", ["s1", "s2"]),
+        "official_test": _manifest("official_test", ["t1", "t2"]),
+    }
+
+    assert validate_split_ids_disjoint(manifests) == []
+    assert OODValidator(manifests).validate_cross_split_image_duplicates() == []
 
 
 def test_alphabet_overlap_is_a_warning_not_a_blocking_axis():

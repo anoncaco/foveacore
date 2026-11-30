@@ -8,6 +8,8 @@ from foveacore.data.ground_truth_vault import GroundTruthVault, GroundTruthVault
 from foveacore.data.seal_guard import SealGuard, VerificationRecord
 
 from foveacore.data.schema import (
+    CalibrationRequest,
+    SplitName,
     AccessDecision,
     ExecutionMode,
     ExecutionProtocol,
@@ -154,6 +156,46 @@ class LabelAccessPolicy:
             request, f"지원하지 않는 execution_mode: {request.execution_mode}"
         )
 
+    def decide_calibration(self, request: CalibrationRequest) -> AccessDecision:
+        if not isinstance(request, CalibrationRequest):
+            return AccessDecision(allowed=False, reason="잘못된 CalibrationRequest")
+        if not request.sample_ids:
+            return LabelAccessPolicy._deny(request, "빈 sample_ids 요청")
+        if request.split_name != SplitName.NON_DIGIT_DEV:
+            return LabelAccessPolicy._deny(
+                request, f"non_digit_dev 아님: {request.split_name}"
+            )
+        registered_ids = self._registered_splits.get(request.split_name)
+        if registered_ids is None:
+            return LabelAccessPolicy._deny(request, f"미등록 split: {request.split_name}")
+        unregistered = request.sample_ids - registered_ids
+        if unregistered:
+            return LabelAccessPolicy._deny(
+                request,
+                f"미등록 sample_id: {request.split_name} -> {sorted(unregistered)}",
+            )
+        unregistered_query = {
+            sample_id
+            for sample_id in request.query_ids
+            if sample_id not in self._id_to_split
+        }
+        if unregistered_query:
+            return LabelAccessPolicy._deny(
+                request,
+                f"미등록 query sample_id: {sorted(unregistered_query)}",
+            )
+        query_overlap = request.sample_ids & request.query_ids
+        if query_overlap:
+            return LabelAccessPolicy._deny(
+                request,
+                f"미확정 query 접근 차단: {sorted(query_overlap)}",
+            )
+        return AccessDecision(
+            allowed=True,
+            reason="non_digit_dev 읽기 전용 보정 허용",
+            allowed_sample_ids=request.sample_ids,
+        )
+
     def _decide_evaluate(self, request: LabelAccessRequest) -> AccessDecision:
         grant = request.evaluation_grant
         if grant is None:
@@ -238,6 +280,27 @@ def resolve_labels(
             )
         except Exception as exc:
             raise LabelAccessError("EVALUATE SealGuard 검증 실패") from exc
+
+    try:
+        return vault._read_labels(decision.allowed_sample_ids)
+    except GroundTruthVaultError as exc:
+        raise LabelAccessError(str(exc)) from exc
+
+
+def resolve_calibration_labels(
+    request: CalibrationRequest,
+    vault: GroundTruthVault,
+    policy: LabelAccessPolicy,
+) -> Dict[str, str]:
+    """non_digit_dev 읽기 전용 보정 허용 후에만 vault 라벨을 해석합니다."""
+    if not isinstance(vault, GroundTruthVault):
+        raise LabelAccessError("vault는 GroundTruthVault여야 합니다.")
+    if not isinstance(policy, LabelAccessPolicy):
+        raise LabelAccessError("policy는 LabelAccessPolicy여야 합니다.")
+
+    decision = LabelAccessPolicy.decide_calibration(policy, request)
+    if not decision.allowed:
+        raise LabelAccessError(decision.reason)
 
     try:
         return vault._read_labels(decision.allowed_sample_ids)

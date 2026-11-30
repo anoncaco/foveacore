@@ -5,7 +5,14 @@ from pathlib import Path
 import yaml
 
 ALLOWED_PROTOCOLS = {"STRICT_1SHOT", "CONTINUAL", "REFERENCE_P3"}
-ALLOWED_POLICIES = {"P0", "P1", "P2", "P3"}
+# 사전학습 정책 계약(P0~P3): 역할·H1-H6 증거 허용 여부.
+PRETRAINING_POLICY_CONTRACTS = {
+    "P0": {"role": "auxiliary", "h1_h6_evidence": False},
+    "P1": {"role": "primary", "h1_h6_evidence": True},
+    "P2": {"role": "auxiliary", "h1_h6_evidence": False},
+    "P3": {"role": "reference_upper_bound", "h1_h6_evidence": False},
+}
+ALLOWED_POLICIES = set(PRETRAINING_POLICY_CONTRACTS)
 INPUT_MAX_SIDE = 1024
 ALLOWED_RESIZE_METHODS = {"adaptive_average"}
 
@@ -100,6 +107,24 @@ def validate_phase0_config(cfg):
             f"(허용: {sorted(ALLOWED_POLICIES)})"
         )
 
+    # P3 엄격 1-shot 비혼합 계약: policy P3 ↔ protocol REFERENCE_P3 (허용값일 때만 검사)
+    if (
+        isinstance(protocol, str)
+        and protocol in ALLOWED_PROTOCOLS
+        and isinstance(policy, str)
+        and policy in ALLOWED_POLICIES
+    ):
+        if policy == "P3" and protocol != "REFERENCE_P3":
+            errors.append(
+                "pretraining_policy P3는 experiment_protocol REFERENCE_P3와만 "
+                f"함께 쓸 수 있습니다 (P3 엄격 1-shot 비혼합): {protocol!r}"
+            )
+        if protocol == "REFERENCE_P3" and policy != "P3":
+            errors.append(
+                "experiment_protocol REFERENCE_P3는 pretraining_policy P3와만 "
+                f"함께 쓸 수 있습니다 (P3 엄격 1-shot 비혼합): {policy!r}"
+            )
+
     # input / sensor contract (T1)
     input_cfg = cfg["input"]
     if not isinstance(input_cfg, dict):
@@ -186,8 +211,8 @@ def validate_phase0_config(cfg):
         if "main_stream" in datasets and datasets.get("main_stream") is not None:
             if not _is_pos_int(datasets.get("main_stream")):
                 errors.append("datasets.main_stream가 양의 정수 또는 null이어야 합니다.")
-            elif datasets.get("main_stream") != 35000:
-                errors.append("datasets.main_stream은 35000이어야 합니다.")
+            elif datasets.get("main_stream") != 44990:
+                errors.append("datasets.main_stream은 44990이어야 합니다.")
         if "support_per_episode" in datasets:
             v = datasets.get("support_per_episode")
             if not _is_pos_int(v):

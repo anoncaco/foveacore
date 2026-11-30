@@ -10,6 +10,7 @@ from foveacore.data.schema import (
     LEGACY_DISJOINT_RULES,
     OOD_TRANSFER_DISJOINT_RULES,
     SPLIT_NAMES,
+    SYNTHETIC_SPLIT_NAMES,
 )
 from foveacore.data.validation_metadata import ValidationMetadataStore
 
@@ -304,6 +305,60 @@ class OODValidator:
         if len(ids) != len(set(ids)):
             return ["합성 데이터 structure_id 중복"]
         return []
+
+    def validate_synthetic_structure_groups(self) -> List[str]:
+        """합성 train/dev/test의 메타 바인딩과 구조 그룹 경계를 검사합니다."""
+        if self._metadata_store is None:
+            has_samples = any(
+                self._sample_ids(split_name)
+                for split_name in SYNTHETIC_SPLIT_NAMES
+            )
+            if has_samples:
+                return ["합성 구조 검증에는 검증 메타데이터 저장소가 필요합니다."]
+            return []
+
+        errors: List[str] = []
+        sample_to_split: Dict[str, str] = {}
+        structure_to_splits: Dict[str, set[str]] = {}
+        for split_name in sorted(SYNTHETIC_SPLIT_NAMES):
+            public_ids = self._sample_ids(split_name)
+            metadata_ids = self._split_ids(split_name)
+            missing = public_ids - metadata_ids
+            extra = metadata_ids - public_ids
+            if missing:
+                errors.append(
+                    f"합성 검증 메타데이터 누락: {split_name} -> {sorted(missing)}"
+                )
+            if extra:
+                errors.append(
+                    f"합성 공개 manifest에 없는 메타데이터: {split_name} -> {sorted(extra)}"
+                )
+            for sample_id in sorted(public_ids & metadata_ids):
+                metadata = self._metadata_store.get(split_name, sample_id)
+                if metadata.structure_id is None or metadata.style_id is None:
+                    errors.append(
+                        "합성 메타데이터 필수 필드 누락: "
+                        f"{split_name}/{sample_id} -> structure_id/style_id"
+                    )
+                    continue
+                previous_split = sample_to_split.get(sample_id)
+                if previous_split is not None and previous_split != split_name:
+                    errors.append(
+                        f"합성 sample_id 교차 split: {sample_id} -> "
+                        f"{previous_split}, {split_name}"
+                    )
+                else:
+                    sample_to_split[sample_id] = split_name
+                structure_to_splits.setdefault(metadata.structure_id, set()).add(
+                    split_name
+                )
+
+        for structure_id, splits in sorted(structure_to_splits.items()):
+            if len(splits) > 1:
+                errors.append(
+                    f"합성 structure_id 교차 split: {structure_id} -> {sorted(splits)}"
+                )
+        return errors
 
     def validate_writer_source_isolation(self) -> List[str]:
         """레거시 writer/source 검사를 8쌍 기준으로 위임합니다."""

@@ -19,7 +19,7 @@ datasets:
   mnist_test: 10000
   support_per_episode: 10
   dev_stream: 15000
-  main_stream: 35000
+  main_stream: 44990
   p2_non_digit: null
   non_digit_dev: null
   dev_ood: null
