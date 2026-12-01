@@ -1,11 +1,14 @@
 """FoveaCore Phase 0 freeze manifest·봉인 접근 검증 (T3)."""
 
+import fcntl
 import hashlib
 import json
+import os
 import re
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Dict, List
@@ -22,6 +25,7 @@ from foveacore.data.schema import (
 
 
 _SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+_MODEL_VERSION_PATTERN = re.compile(r"^[vV]?\d+(?:\.\d+)*(?:[-+][0-9A-Za-z.-]+)?$")
 
 
 class SealGuardError(ValueError):
@@ -172,6 +176,7 @@ class VerificationRecord:
     phase: int
     approved_splits: frozenset[str]
     git_commit: str | None = None
+    model_version: str = "1.0"
 
     def __post_init__(self):
         for field_name in ("manifest_path", "sidecar_path"):
@@ -242,6 +247,12 @@ class VerificationRecord:
         else:
             if self.git_commit != self.baseline.expected_git_commit:
                 raise SealGuardError("record git_commit이 독립 Git 기준점과 다릅니다.")
+        if not isinstance(self.model_version, str) or not self.model_version.strip():
+            raise SealGuardError("model_version은 비어 있지 않은 문자열이어야 합니다.")
+        if _MODEL_VERSION_PATTERN.fullmatch(self.model_version) is None:
+            raise SealGuardError(
+                "model_version은(는) ^[vV]?\\d+(?:\\.\\d+)*(?:[-+][0-9A-Za-z.-]+)?$ 형식이어야 합니다."
+            )
 
 
 def verify_git_reference(
@@ -365,6 +376,7 @@ def verify_freeze_manifest(
         phase=evaluation_grant.phase,
         approved_splits=evaluation_grant.approved_splits,
         git_commit=git_commit,
+        model_version=evaluation_grant.model_version,
     )
 
 
@@ -430,6 +442,129 @@ class SealGuard:
             evaluation_grant,
         )
 
+    def _claim_evaluation_once(
+        self,
+        *,
+        manifest_path: Path,
+        manifest_sha256: str,
+        model_version: str,
+        evaluation_id: str,
+        phase: int,
+        split_name: str,
+    ) -> None:
+        """공식 평가를 durable 원장에 원자적으로 1회 기록합니다."""
+        ledger_path = manifest_path.with_name(
+            f"{manifest_path.name}.evaluation-consumptions.jsonl"
+        )
+        lock_path = ledger_path.with_name(f"{ledger_path.name}.lock")
+        record = {
+            "schema_version": 1,
+            "sealed": True,
+            "manifest_sha256": manifest_sha256,
+            "model_version": model_version,
+            "evaluation_id": evaluation_id,
+            "phase": phase,
+            "split_name": split_name,
+            "claimed_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        payload = (
+            json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+            + "\n"
+        ).encode("utf-8")
+        expected_fields = set(record)
+        common_flags = getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        lock_fd: int | None = None
+        try:
+            lock_fd = os.open(
+                lock_path,
+                os.O_RDWR | os.O_CREAT | common_flags,
+                0o600,
+            )
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+
+            try:
+                read_fd: int | None = os.open(
+                    ledger_path,
+                    os.O_RDONLY | common_flags,
+                )
+            except FileNotFoundError:
+                read_fd = None
+            if read_fd is not None:
+                with os.fdopen(read_fd, "r", encoding="utf-8") as ledger:
+                    for line_number, line in enumerate(ledger, start=1):
+                        if not line.endswith("\n"):
+                            raise SealGuardError(
+                                f"평가 소비 원장이 손상되었습니다: line {line_number}"
+                            )
+                        try:
+                            entry = json.loads(line)
+                        except json.JSONDecodeError as exc:
+                            raise SealGuardError(
+                                f"평가 소비 원장이 손상되었습니다: line {line_number}"
+                            ) from exc
+                        if not isinstance(entry, dict) or set(entry) != expected_fields:
+                            raise SealGuardError(
+                                f"평가 소비 원장 형식이 잘못되었습니다: line {line_number}"
+                            )
+                        if (
+                            type(entry["schema_version"]) is not int
+                            or entry["schema_version"] != 1
+                            or entry["sealed"] is not True
+                            or not isinstance(entry["manifest_sha256"], str)
+                            or re.fullmatch(r"[0-9a-f]{64}", entry["manifest_sha256"])
+                            is None
+                            or not isinstance(entry["model_version"], str)
+                            or not entry["model_version"]
+                            or not isinstance(entry["evaluation_id"], str)
+                            or not entry["evaluation_id"]
+                            or type(entry["phase"]) is not int
+                            or entry["phase"] not in (6, 7)
+                            or not isinstance(entry["split_name"], str)
+                            or not entry["split_name"]
+                            or not isinstance(entry["claimed_at"], str)
+                            or not entry["claimed_at"]
+                        ):
+                            raise SealGuardError(
+                                f"평가 소비 원장 항목이 잘못되었습니다: line {line_number}"
+                            )
+                        if (
+                            entry["manifest_sha256"] == manifest_sha256
+                            and entry["model_version"] == model_version
+                        ):
+                            raise SealGuardError(
+                                "해당 model version의 공식 평가는 이미 영구 봉인되었습니다."
+                            )
+
+            append_fd = os.open(
+                ledger_path,
+                os.O_WRONLY | os.O_CREAT | os.O_APPEND | common_flags,
+                0o600,
+            )
+            try:
+                remaining = memoryview(payload)
+                while remaining:
+                    written = os.write(append_fd, remaining)
+                    if written <= 0:
+                        raise OSError("평가 소비 원장에 기록하지 못했습니다.")
+                    remaining = remaining[written:]
+                os.fsync(append_fd)
+            finally:
+                os.close(append_fd)
+        except SealGuardError:
+            raise
+        except (OSError, UnicodeError) as exc:
+            raise SealGuardError("공식 평가 1회 소비를 기록할 수 없습니다.") from exc
+        finally:
+            if lock_fd is not None:
+                try:
+                    fcntl.flock(lock_fd, fcntl.LOCK_UN)
+                except OSError:
+                    pass
+                try:
+                    os.close(lock_fd)
+                except OSError:
+                    pass
+
     def assert_access(
         self,
         *,
@@ -439,7 +574,7 @@ class SealGuard:
         evaluation_grant: EvaluationGrant | None,
         verification_record: VerificationRecord | None,
     ) -> None:
-        """평가 승인과 record를 재검증한 뒤 읽기 전용 접근을 허용합니다."""
+        """평가 승인과 record를 재검증하고 공식 평가 1회 접근을 소비합니다."""
         if isinstance(phase, bool) or not isinstance(phase, int) or phase not in (6, 7):
             raise SealGuardError("봉인 접근은 Phase 6~7에서만 허용됩니다.")
         if execution_mode != "EVALUATE":
@@ -454,6 +589,27 @@ class SealGuard:
             raise SealGuardError(f"평가 미승인 split: {split_name}")
         if phase == 6 and split_name != "official_test":
             raise SealGuardError("첫 공식 평가에서는 official_test만 열 수 있습니다.")
+        model_version = evaluation_grant.model_version
+        if model_version[:1] in ("v", "V"):
+            model_version = model_version[1:]
+        major_match = re.match(r"[0-9]+", model_version)
+        if major_match is None:
+            raise SealGuardError("evaluation_grant.model_version major를 파싱할 수 없습니다.")
+        model_major = int(major_match.group(0))
+        if model_major <= 1:
+            if phase != 6:
+                raise SealGuardError("model major 0~1은 Phase 6에서만 허용됩니다.")
+            if split_name != "official_test":
+                raise SealGuardError("model major 0~1은 official_test만 열 수 있습니다.")
+        else:
+            if phase != 7:
+                raise SealGuardError("model major 2 이상은 Phase 7에서만 허용됩니다.")
+            if evaluation_grant.approved_splits != frozenset({"reserved_sealed"}):
+                raise SealGuardError(
+                    "model major 2 이상은 approved_splits={'reserved_sealed'}만 허용됩니다."
+                )
+            if split_name != "reserved_sealed":
+                raise SealGuardError("model major 2 이상은 reserved_sealed만 열 수 있습니다.")
         if not isinstance(verification_record, VerificationRecord):
             raise SealGuardError("verification_record가 필요합니다.")
         if (
@@ -477,3 +633,11 @@ class SealGuard:
         )
         if current != verification_record:
             raise SealGuardError("접근 시 재검증 record가 기존 record와 다릅니다.")
+        self._claim_evaluation_once(
+            manifest_path=verification_record.manifest_path,
+            manifest_sha256=verification_record.manifest_sha256,
+            model_version=model_version,
+            evaluation_id=evaluation_grant.evaluation_id,
+            phase=phase,
+            split_name=split_name,
+        )

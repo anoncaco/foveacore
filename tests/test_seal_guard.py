@@ -3,6 +3,7 @@
 import hashlib
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -214,11 +215,12 @@ def test_verification_record_requires_all_artifact_fields(tmp_path: Path):
 
 def test_verify_freeze_manifest_returns_bound_record(tmp_path: Path):
     fixture = _build_freeze_fixture(tmp_path)
+    grant = fixture.grant
     record = fixture.guard.verify(
         fixture.manifest_path,
         fixture.artifact_paths,
         fixture.sidecar_path,
-        fixture.grant,
+        grant,
     )
     assert record.manifest_path == fixture.manifest_path.resolve()
     assert record.sidecar_path == fixture.sidecar_path.resolve()
@@ -226,6 +228,7 @@ def test_verify_freeze_manifest_returns_bound_record(tmp_path: Path):
     assert record.evaluation_id == fixture.grant.evaluation_id
     assert record.phase == 6
     assert record.approved_splits == frozenset({"official_test"})
+    assert record.model_version == grant.model_version
     assert set(record.artifact_hashes) == {
         "data_split_hash",
         "config_hash",
@@ -432,6 +435,7 @@ def test_assert_access_allows_reserved_only_with_phase_seven_grant(tmp_path: Pat
         evaluation_id="followup-evaluation",
         phase=7,
         approved_splits=frozenset({"reserved_sealed"}),
+        model_version="2.0",
     )
     record = fixture.guard.verify(
         fixture.manifest_path,
@@ -446,6 +450,72 @@ def test_assert_access_allows_reserved_only_with_phase_seven_grant(tmp_path: Pat
         split_name="reserved_sealed",
         grant=grant,
     )
+
+
+def test_assert_access_blocks_phase_seven_for_v1_model(tmp_path: Path):
+    fixture = _build_freeze_fixture(tmp_path)
+    grant = EvaluationGrant(
+        evaluation_id="v1-followup-evaluation",
+        phase=7,
+        approved_splits=frozenset({"reserved_sealed"}),
+        model_version="1.0",
+    )
+    record = fixture.guard.verify(
+        fixture.manifest_path,
+        fixture.artifact_paths,
+        fixture.sidecar_path,
+        grant,
+    )
+    with pytest.raises(SealGuardError, match="model major 0~1"):
+        _assert_access(
+            fixture,
+            record,
+            phase=7,
+            split_name="reserved_sealed",
+            grant=grant,
+        )
+
+
+def test_assert_access_blocks_phase_six_for_v2_model(tmp_path: Path):
+    fixture = _build_freeze_fixture(tmp_path)
+    grant = EvaluationGrant(
+        evaluation_id="v2-official-evaluation",
+        phase=6,
+        approved_splits=frozenset({"official_test"}),
+        model_version="2.0",
+    )
+    record = fixture.guard.verify(
+        fixture.manifest_path,
+        fixture.artifact_paths,
+        fixture.sidecar_path,
+        grant,
+    )
+    with pytest.raises(SealGuardError, match="model major 2"):
+        _assert_access(fixture, record, phase=6, grant=grant)
+
+
+def test_assert_access_blocks_mixed_v2_approved_splits(tmp_path: Path):
+    fixture = _build_freeze_fixture(tmp_path)
+    grant = EvaluationGrant(
+        evaluation_id="v2-mixed-evaluation",
+        phase=7,
+        approved_splits=frozenset({"official_test", "reserved_sealed"}),
+        model_version="2.0",
+    )
+    record = fixture.guard.verify(
+        fixture.manifest_path,
+        fixture.artifact_paths,
+        fixture.sidecar_path,
+        grant,
+    )
+    with pytest.raises(SealGuardError, match="approved_splits"):
+        _assert_access(
+            fixture,
+            record,
+            phase=7,
+            split_name="reserved_sealed",
+            grant=grant,
+        )
 
 
 def test_assert_access_blocks_unapproved_ood_split(tmp_path: Path):
@@ -494,6 +564,9 @@ def test_assert_access_reverifies_artifact_after_record_creation(tmp_path: Path)
     fixture.artifact_paths["checkpoint_hash"].write_bytes(b"replaced")
     with pytest.raises(SealGuardError, match="artifact 해시 불일치"):
         _assert_access(fixture, record)
+    ledger_path, lock_path = _consumption_paths(fixture)
+    assert not ledger_path.exists()
+    assert not lock_path.exists()
 
 
 def test_assert_access_reverifies_sidecar_after_record_creation(tmp_path: Path):
@@ -635,3 +708,104 @@ def test_git_root_mismatch_is_blocked(tmp_path: Path, monkeypatch: pytest.Monkey
     )
     with pytest.raises(SealGuardError, match="Git root 불일치"):
         _verified_record(fixture)
+
+
+def _consumption_paths(fixture: FreezeFixture) -> tuple[Path, Path]:
+    ledger_path = fixture.manifest_path.with_name(
+        f"{fixture.manifest_path.name}.evaluation-consumptions.jsonl"
+    )
+    return ledger_path, ledger_path.with_name(f"{ledger_path.name}.lock")
+
+
+def test_assert_access_consumes_official_evaluation_only_once(tmp_path: Path):
+    fixture = _build_freeze_fixture(tmp_path)
+    record = _verified_record(fixture)
+
+    _assert_access(fixture, record)
+
+    with pytest.raises(SealGuardError, match="영구 봉인"):
+        _assert_access(fixture, record)
+
+
+def test_assert_access_consumption_survives_guard_reinstantiation(tmp_path: Path):
+    fixture = _build_freeze_fixture(tmp_path)
+    record = _verified_record(fixture)
+    _assert_access(fixture, record)
+
+    fixture.guard = SealGuard({fixture.manifest_path: fixture.baseline})
+
+    with pytest.raises(SealGuardError, match="영구 봉인"):
+        _assert_access(fixture, record)
+
+
+def test_assert_access_blocks_new_evaluation_id_and_version_prefix_bypass(
+    tmp_path: Path,
+):
+    fixture = _build_freeze_fixture(tmp_path)
+    _assert_access(fixture, _verified_record(fixture))
+    grant = EvaluationGrant(
+        evaluation_id="evaluation-2",
+        phase=6,
+        approved_splits=frozenset({"official_test"}),
+        model_version="v1.0",
+    )
+    record = fixture.guard.verify(
+        fixture.manifest_path,
+        fixture.artifact_paths,
+        fixture.sidecar_path,
+        grant,
+    )
+
+    with pytest.raises(SealGuardError, match="영구 봉인"):
+        _assert_access(fixture, record, grant=grant)
+
+
+def test_assert_access_concurrent_claims_allow_exactly_one(tmp_path: Path):
+    fixture = _build_freeze_fixture(tmp_path)
+    record = _verified_record(fixture)
+
+    def attempt(_: int) -> str | None:
+        try:
+            _assert_access(fixture, record)
+        except SealGuardError as exc:
+            return str(exc)
+        return None
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(attempt, range(2)))
+
+    assert results.count(None) == 1
+    failures = [result for result in results if result is not None]
+    assert len(failures) == 1
+    assert "영구 봉인" in failures[0]
+
+
+@pytest.mark.parametrize("corrupt_content", ["{not-json}\n", "\n"])
+def test_assert_access_corrupt_consumption_ledger_fails_closed(
+    tmp_path: Path,
+    corrupt_content: str,
+):
+    fixture = _build_freeze_fixture(tmp_path)
+    record = _verified_record(fixture)
+    _assert_access(fixture, record)
+    ledger_path, _ = _consumption_paths(fixture)
+    ledger_path.write_text(corrupt_content, encoding="utf-8")
+    fixture.guard = SealGuard({fixture.manifest_path: fixture.baseline})
+
+    with pytest.raises(SealGuardError, match="손상"):
+        _assert_access(fixture, record)
+
+
+def test_assert_access_rejects_consumption_ledger_without_final_newline(tmp_path: Path):
+    fixture = _build_freeze_fixture(tmp_path)
+    record = _verified_record(fixture)
+    _assert_access(fixture, record)
+    ledger_path, _ = _consumption_paths(fixture)
+    ledger_path.write_text(
+        ledger_path.read_text(encoding="utf-8").rstrip("\n"),
+        encoding="utf-8",
+    )
+    fixture.guard = SealGuard({fixture.manifest_path: fixture.baseline})
+
+    with pytest.raises(SealGuardError, match="손상"):
+        _assert_access(fixture, record)

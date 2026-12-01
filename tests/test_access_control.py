@@ -9,10 +9,16 @@ from foveacore.data.access_control import (
     AdaptScope,
     LabelAccessError,
     LabelAccessPolicy,
+    resolve_calibration_labels,
     resolve_labels,
 )
 from foveacore.data.ground_truth_vault import GroundTruthVault
-from foveacore.data.schema import AccessDecision, EvaluationGrant, LabelAccessRequest
+from foveacore.data.schema import (
+    AccessDecision,
+    CalibrationRequest,
+    EvaluationGrant,
+    LabelAccessRequest,
+)
 from foveacore.data.seal_guard import (
     IndependentBaseline,
     SealGuard,
@@ -303,8 +309,56 @@ def _spy_vault():
             "dev-1": "7",
             "official-1": "8",
             "reserved-1": "9",
+            "non-digit-1": "A",
         }
     )
+
+
+def _calibration_request(**overrides):
+    values = {
+        "split_name": "non_digit_dev",
+        "sample_ids": frozenset({"non-digit-1"}),
+        "query_ids": frozenset(),
+    }
+    values.update(overrides)
+    return CalibrationRequest(**values)
+
+
+def test_calibration_allows_only_registered_non_digit_dev():
+    decision = _policy().decide_calibration(_calibration_request())
+
+    assert decision.allowed is True
+    assert decision.allowed_sample_ids == frozenset({"non-digit-1"})
+    assert decision.denied_sample_ids == frozenset()
+    assert "label" not in decision.to_dict()
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"split_name": "p2_non_digit", "sample_ids": frozenset({"p2-1"})}, "non_digit_dev 아님"),
+        ({"sample_ids": frozenset()}, "빈 sample_ids"),
+        ({"sample_ids": frozenset({"missing-dev"})}, "미등록 sample_id"),
+        ({"query_ids": frozenset({"missing-query"})}, "미등록 query"),
+        ({"query_ids": frozenset({"non-digit-1"})}, "query 접근 차단"),
+    ],
+)
+def test_calibration_denies_before_vault_read(overrides, reason):
+    vault = _spy_vault()
+
+    with pytest.raises(LabelAccessError, match=reason):
+        resolve_calibration_labels(_calibration_request(**overrides), vault, _policy())
+
+    assert vault.read_calls == 0
+
+
+def test_resolve_calibration_labels_reads_vault_after_approval():
+    vault = _spy_vault()
+
+    labels = resolve_calibration_labels(_calibration_request(), vault, _policy())
+
+    assert labels == {"non-digit-1": "A"}
+    assert vault.read_calls == 1
 
 
 def test_evaluate_requires_phase_and_approved_split():
@@ -360,6 +414,23 @@ def test_resolve_labels_does_not_read_vault_when_adapt_is_denied():
     vault = _spy_vault()
     with pytest.raises(LabelAccessError):
         resolve_labels(_request(execution_mode="INFER"), vault, _policy())
+    assert vault.read_calls == 0
+
+
+def test_adapt_deny_overrides_approval_without_vault_read():
+    vault = _spy_vault()
+    request = _request(
+        episode_id="episode-1",
+        current_episode_support_ids=frozenset({"support-1"}),
+        query_ids=frozenset({"support-1"}),
+    )
+    policy = _policy()
+
+    decision = policy.decide(request)
+    assert decision.allowed is False
+    assert "query" in decision.reason
+    with pytest.raises(LabelAccessError, match="query"):
+        resolve_labels(request, vault, policy)
     assert vault.read_calls == 0
 
 

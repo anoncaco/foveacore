@@ -7,6 +7,7 @@ import pytest
 
 from foveacore.data.schema import (
     DISJOINT_RULES,
+    EXECUTION_MODES,
     FREEZE_HASH_FIELDS,
     LEGACY_DISJOINT_RULES,
     OOD_TRANSFER_DISJOINT_RULES,
@@ -14,6 +15,7 @@ from foveacore.data.schema import (
     REQUIRED_FREEZE_FIELDS,
     SPLIT_NAMES,
     AccessDecision,
+    CalibrationRequest,
     EvaluationGrant,
     ExecutionMode,
     ExecutionProtocol,
@@ -226,6 +228,27 @@ def test_label_access_request_rejects_invalid_protocol_and_mode():
         LabelAccessRequest("ADAPT", "UNKNOWN", "main_stream", {"s1"})
 
 
+def test_label_access_request_roundtrip_preserves_grant_model_version():
+    grant = EvaluationGrant(
+        evaluation_id="evaluation-v2",
+        phase=7,
+        approved_splits={"reserved_sealed"},
+        model_version="2.0",
+    )
+    request = LabelAccessRequest(
+        execution_mode="EVALUATE",
+        protocol="STRICT_1SHOT",
+        split_name="reserved_sealed",
+        sample_ids={"reserved-1"},
+        evaluation_grant=grant,
+    )
+
+    restored = LabelAccessRequest.from_dict(json.loads(json.dumps(request.to_dict())))
+
+    assert restored == request
+    assert restored.evaluation_grant.model_version == "2.0"
+
+
 def test_evaluation_grant_is_split_scoped_and_phase_bound():
     grant = EvaluationGrant("official-1", 6, {"official_test"})
     assert grant.phase == 6
@@ -250,3 +273,53 @@ def test_access_decision_contains_no_label_payload_and_disallows_overlap():
     assert "label" not in decision.to_dict()
     with pytest.raises(SchemaError, match="충돌"):
         AccessDecision(True, "conflict", {"s1"}, {"s1"})
+
+
+def test_calibration_request_roundtrip_preserves_ids_without_labels():
+    request = CalibrationRequest(
+        split_name="non_digit_dev",
+        sample_ids=["dev-1", "dev-1"],
+        query_ids=["query-1"],
+    )
+
+    restored = CalibrationRequest.from_dict(json.loads(json.dumps(request.to_dict())))
+
+    assert restored == request
+    assert restored.sample_ids == frozenset({"dev-1"})
+    assert restored.query_ids == frozenset({"query-1"})
+    assert set(restored.to_dict()) == {"split_name", "sample_ids", "query_ids"}
+    assert "label" not in restored.to_dict()
+    assert "labels" not in restored.to_dict()
+    assert "class_id" not in restored.to_dict()
+
+
+def test_calibration_request_defaults_query_ids():
+    request = CalibrationRequest.from_dict(
+        {"split_name": "non_digit_dev", "sample_ids": ["dev-1"]}
+    )
+
+    assert request.query_ids == frozenset()
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        {"sample_ids": ["dev-1"]},
+        {"split_name": "non_digit_dev"},
+        {"split_name": "unknown_split", "sample_ids": ["dev-1"]},
+    ],
+)
+def test_calibration_request_rejects_invalid_payload(data):
+    with pytest.raises(SchemaError):
+        CalibrationRequest.from_dict(data)
+
+
+def test_calibration_request_allows_empty_ids_for_policy_decision():
+    request = CalibrationRequest(split_name="non_digit_dev", sample_ids=())
+
+    assert request.sample_ids == frozenset()
+
+
+def test_execution_modes_remain_three_read_only_boundaries():
+    assert EXECUTION_MODES == {"INFER", "ADAPT", "EVALUATE"}
