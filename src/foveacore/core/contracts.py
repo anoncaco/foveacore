@@ -359,6 +359,74 @@ class _SerializableContract:
         return cls(**{k: v for k, v in data.items() if k != "schema_version"})
 
 
+@dataclass(frozen=True)
+class BlindSample(_SerializableContract):
+    """라벨 정보 없이 제공되는 불변 이미지 샘플."""
+
+    sample_id: str
+    image: np.ndarray
+    stroke_clue_available: bool
+    provenance: Mapping
+
+    def __post_init__(self):
+        if not isinstance(self.sample_id, str) or not self.sample_id.strip():
+            raise ValueError("sample_id는 비공백 문자열이어야 합니다.")
+        if not isinstance(self.stroke_clue_available, bool):
+            raise ValueError("stroke_clue_available은 bool이어야 합니다.")
+
+        image = np.asarray(self.image)
+        if image.dtype == np.uint8:
+            image = image.astype(np.float32) / np.float32(255.0)
+        elif image.dtype != np.float32:
+            raise ValueError("image는 float32 또는 MNIST uint8이어야 합니다.")
+        if image.ndim != 2 or any(size < 1 for size in image.shape):
+            raise ValueError("image는 H,W가 1 이상인 2D 배열이어야 합니다.")
+        if not np.isfinite(image).all():
+            raise ValueError("image는 유한한 값이어야 합니다.")
+        if np.any(image < 0.0) or np.any(image > 1.0):
+            raise ValueError("image는 [0, 1] 범위여야 합니다.")
+
+        validate_image_provenance(self.provenance)
+        forbidden_fields = {
+            "label",
+            "class",
+            "class_id",
+            "writer",
+            "writer_id",
+            "alphabet",
+            "alphabet_id",
+            "source",
+            "source_id",
+        }
+
+        def validate_no_forbidden_fields(value):
+            if isinstance(value, Mapping):
+                forbidden = forbidden_fields.intersection(value)
+                if forbidden:
+                    raise ValueError(f"provenance에 금지 필드가 있습니다: {sorted(forbidden)}")
+                for nested in value.values():
+                    validate_no_forbidden_fields(nested)
+            elif isinstance(value, (list, tuple)):
+                for nested in value:
+                    validate_no_forbidden_fields(nested)
+
+        validate_no_forbidden_fields(self.provenance)
+        image_sha256 = self.provenance.get("image_sha256")
+        if (
+            not isinstance(image_sha256, str)
+            or len(image_sha256) != 64
+            or any(char not in "0123456789abcdef" for char in image_sha256)
+        ):
+            raise ValueError("provenance.image_sha256는 64자리 소문자 16진수여야 합니다.")
+
+        object.__setattr__(self, "sample_id", _freeze(self.sample_id))
+        object.__setattr__(self, "image", _freeze(image))
+        object.__setattr__(
+            self, "stroke_clue_available", _freeze(self.stroke_clue_available)
+        )
+        object.__setattr__(self, "provenance", _freeze(self.provenance))
+
+
 def _validate_modality(modality):
     if not isinstance(modality, str) or not modality:
         raise ValueError("modality는 비어있지 않은 문자열이어야 합니다.")

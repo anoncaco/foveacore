@@ -12,6 +12,7 @@ from foveacore.core.contracts import (
     SCHEMA_VERSION,
     SENSOR_PROFILE_CONTRACTS,
     Action,
+    BlindSample,
     Hypothesis,
     ImmutableTensor,
     Memory,
@@ -41,6 +42,172 @@ def _image_provenance(**overrides):
     }
     values.update(overrides)
     return make_image_provenance(**values)
+
+
+def test_blind_sample_accepts_float32_image_and_valid_provenance():
+    image = np.array([[0.0, 0.25], [0.5, 1.0]], dtype=np.float32)
+    sample = BlindSample(
+        sample_id="sample-1",
+        image=image,
+        stroke_clue_available=True,
+        provenance=_image_provenance(image_sha256="a" * 64),
+    )
+
+    assert sample.image.dtype == np.float32
+    np.testing.assert_array_equal(sample.image, image)
+    assert sample.stroke_clue_available is True
+    assert sample.provenance["image_sha256"] == "a" * 64
+
+
+def test_blind_sample_converts_mnist_uint8_image_to_float32():
+    image = np.array([[0, 64], [128, 255]], dtype=np.uint8)
+    sample = BlindSample(
+        sample_id="mnist-1",
+        image=image,
+        stroke_clue_available=False,
+        provenance=_image_provenance(image_sha256="b" * 64),
+    )
+
+    assert sample.image.dtype == np.float32
+    np.testing.assert_array_equal(sample.image, image.astype(np.float32) / np.float32(255.0))
+
+
+@pytest.mark.parametrize("sample_id", ["", " ", "\t\n"])
+def test_blind_sample_rejects_blank_sample_id(sample_id):
+    with pytest.raises(ValueError, match="sample_id"):
+        BlindSample(
+            sample_id=sample_id,
+            image=np.zeros((1, 1), dtype=np.float32),
+            stroke_clue_available=False,
+            provenance=_image_provenance(image_sha256="c" * 64),
+        )
+
+
+@pytest.mark.parametrize("stroke_clue_available", [1, "true", None])
+def test_blind_sample_rejects_non_bool_stroke_clue(stroke_clue_available):
+    with pytest.raises(ValueError, match="stroke_clue_available"):
+        BlindSample(
+            sample_id="sample-1",
+            image=np.zeros((1, 1), dtype=np.float32),
+            stroke_clue_available=stroke_clue_available,
+            provenance=_image_provenance(image_sha256="d" * 64),
+        )
+
+
+@pytest.mark.parametrize(
+    "image",
+    [
+        np.zeros((2,), dtype=np.float32),
+        np.zeros((1, 1, 1), dtype=np.float32),
+        np.empty((0, 2), dtype=np.float32),
+        np.zeros((2, 0), dtype=np.float32),
+        np.zeros((1, 1), dtype=np.int16),
+        np.zeros((1, 1), dtype=np.float64),
+        np.array([[np.nan]], dtype=np.float32),
+        np.array([[np.inf]], dtype=np.float32),
+        np.array([[-0.01]], dtype=np.float32),
+        np.array([[1.01]], dtype=np.float32),
+    ],
+)
+def test_blind_sample_rejects_invalid_image_contract(image):
+    with pytest.raises(ValueError):
+        BlindSample(
+            sample_id="sample-1",
+            image=image,
+            stroke_clue_available=False,
+            provenance=_image_provenance(image_sha256="e" * 64),
+        )
+
+
+def test_blind_sample_accepts_float32_unit_interval_boundaries():
+    sample = BlindSample(
+        sample_id="boundary-1",
+        image=np.array([[0.0, 1.0]], dtype=np.float32),
+        stroke_clue_available=False,
+        provenance=_image_provenance(image_sha256="f" * 64),
+    )
+
+    np.testing.assert_array_equal(sample.image, np.array([[0.0, 1.0]], dtype=np.float32))
+
+
+def test_blind_sample_rejects_missing_image_sha256():
+    provenance = dict(_image_provenance(image_sha256="0" * 64))
+    del provenance["image_sha256"]
+
+    with pytest.raises(ValueError, match="image_sha256"):
+        BlindSample(
+            sample_id="sample-1",
+            image=np.zeros((1, 1), dtype=np.float32),
+            stroke_clue_available=False,
+            provenance=provenance,
+        )
+
+
+@pytest.mark.parametrize(
+    "image_sha256",
+    ["", "a" * 63, "a" * 65, "A" * 64, "g" * 64],
+)
+def test_blind_sample_rejects_malformed_image_sha256(image_sha256):
+    with pytest.raises(ValueError, match="image_sha256"):
+        BlindSample(
+            sample_id="sample-1",
+            image=np.zeros((1, 1), dtype=np.float32),
+            stroke_clue_available=False,
+            provenance=_image_provenance(image_sha256=image_sha256),
+        )
+
+
+@pytest.mark.parametrize(
+    "forbidden_field",
+    [
+        "label",
+        "class",
+        "class_id",
+        "writer",
+        "writer_id",
+        "alphabet",
+        "alphabet_id",
+        "source",
+        "source_id",
+    ],
+)
+def test_blind_sample_rejects_forbidden_provenance_fields(forbidden_field):
+    provenance = dict(_image_provenance(image_sha256="1" * 64))
+    provenance[forbidden_field] = "forbidden"
+
+    with pytest.raises(ValueError, match="금지 필드"):
+        BlindSample(
+            sample_id="sample-1",
+            image=np.zeros((1, 1), dtype=np.float32),
+            stroke_clue_available=False,
+            provenance=provenance,
+        )
+
+
+def test_blind_sample_freezes_image_and_provenance_defensively():
+    image = np.array([[0.25, 0.75]], dtype=np.float32)
+    provenance = dict(_image_provenance(image_sha256="2" * 64))
+    provenance["metadata"] = {"tags": ["original"]}
+    sample = BlindSample(
+        sample_id="sample-1",
+        image=image,
+        stroke_clue_available=False,
+        provenance=provenance,
+    )
+
+    image[0, 0] = 0.9
+    provenance["metadata"]["tags"].append("changed")
+
+    np.testing.assert_array_equal(sample.image, np.array([[0.25, 0.75]], dtype=np.float32))
+    assert not sample.image.flags.writeable
+    assert isinstance(sample.provenance, MappingProxyType)
+    assert sample.provenance["metadata"]["tags"] == ("original",)
+    with pytest.raises(ValueError):
+        sample.image[0, 0] = 0.5
+    with pytest.raises(TypeError):
+        sample.provenance["metadata"]["new"] = "value"
+    with pytest.raises(FrozenInstanceError):
+        sample.sample_id = "changed"
 
 
 def test_schema_version():
