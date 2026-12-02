@@ -53,8 +53,11 @@ def test_unhashable_protocol_reports_config_error(tmp_path, capsys):
 
 
 def test_smoke_baseline_entrypoint_registered(capsys):
-    assert cli.main(["smoke-baseline"]) == 2
-    assert "미구현" in capsys.readouterr().out
+    """스텁 종료코드 2 고정 테스트의 계약 갱신: 데이터 누락은 오류 코드 1이다."""
+    assert cli.main(["smoke-baseline"]) == 1
+    output = capsys.readouterr().out
+    assert "ERROR:" in output
+    assert "--data-dir" in output
 
 
 def test_forbidden_package_cli_error_is_clean(monkeypatch, capsys):
