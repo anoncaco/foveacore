@@ -25,6 +25,22 @@ class ImmutabilityViolationError(RuntimeError):
     """
 
 
+class PolicyConflictError(RuntimeError):
+    """명시적으로 금지된 실행 정책 조합 감지."""
+
+
+class PretrainingLeakError(RuntimeError):
+    """P1 사전학습 데이터에 숫자 템플릿이 유입된 경우."""
+
+
+class OneShotBudgetExceededError(RuntimeError):
+    """선언된 개념 수를 초과하는 support 사용 시도."""
+
+
+class FutureDataAccessError(RuntimeError):
+    """현재 스트림 위치 이후의 데이터 접근 시도."""
+
+
 def ensure_finite(value, name="value"):
     """스칼라 수치가 유한한지 명시적으로 검증한다(최적화 모드에서도 유지)."""
     if isinstance(value, bool) or not isinstance(value, Real):
