@@ -36,7 +36,7 @@ class HOGKNNBaseline:
             hog(
                 sample.image,
                 orientations=9,
-                pixels_per_cell=(8, 8),
+                pixels_per_cell=(4, 4),
                 cells_per_block=(2, 2),
                 block_norm="L2-Hys",
                 transform_sqrt=False,

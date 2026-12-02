@@ -2,19 +2,29 @@
 
 import argparse
 import json
+import random
+import tempfile
 from pathlib import Path
 
+import numpy as np
 import yaml
 
+from foveacore.baselines.hog_knn import HOGKNNBaseline
+from foveacore.baselines.pixel_knn import PixelKNNBaseline
 from foveacore.config import load_phase0_config, validate_phase0_config
+from foveacore.core.contracts import BlindSample, make_image_provenance
+from foveacore.core.guards import ReadOnlyInferenceGuard
 from foveacore.data.mnist import (
     MNIST_FILES,
     download_mnist,
     mnist_available,
+    load_mnist,
     sha256_file,
+    sha256_image,
     verify_mnist_checksums,
 )
 from foveacore.data.ood_validator import OODValidator
+from foveacore.data.sampler import EpisodeSampler
 from foveacore.data.schema import SYNTHETIC_SPLIT_NAMES
 from foveacore.data.seal_guard import SEALED_SPLITS, validate_sealed_policy
 from foveacore.data.splits import (
@@ -33,6 +43,131 @@ from foveacore.data.validation_metadata import (
 )
 from foveacore.forbidden_packages import assert_no_forbidden_packages
 from foveacore.utils.seed import DEFAULT_SEEDS, initialize_gpu_runtime
+
+
+def _mnist_train_index(entry: dict, size: int) -> int:
+    sample_id = entry.get("sample_id")
+    prefix, separator, index_text = sample_id.rpartition("-") if isinstance(sample_id, str) else ("", "", "")
+    if prefix != "mn-train" or not separator or not index_text.isdigit():
+        raise ValueError(f"MNIST train sample_id가 아닙니다: {sample_id!r}")
+    index = int(index_text)
+    if index >= size:
+        raise ValueError(f"MNIST sample_id 인덱스 범위 초과: {sample_id!r}")
+    return index
+
+
+def _run_smoke_baseline(data_dir: Path, episodes: int) -> None:
+    if episodes < 1:
+        raise ValueError("--episodes는 1 이상의 정수여야 합니다.")
+
+    raw_dir = data_dir / "raw"
+    train_images, train_labels, _, _ = load_mnist(raw_dir)
+    support_manifest = load_split_manifest(data_dir / "split_support_pool.json")
+    query_manifest = load_split_manifest(data_dir / "split_dev_stream.json")
+    support_entries = support_manifest.get("entries", [])
+    query_entries = query_manifest.get("entries", [])
+
+    support_candidates: dict[int, list[dict]] = {class_id: [] for class_id in range(10)}
+    for entry in support_entries:
+        index = _mnist_train_index(entry, len(train_images))
+        support_candidates[int(train_labels[index])].append(entry)
+    if any(len(entries) < 1 for entries in support_candidates.values()):
+        raise ValueError("support_pool에 클래스 0~9 샘플이 최소 1개씩 필요합니다.")
+
+    query_by_class: dict[int, list[dict]] = {class_id: [] for class_id in range(10)}
+    for entry in query_entries:
+        index = _mnist_train_index(entry, len(train_images))
+        query_by_class[int(train_labels[index])].append(entry)
+    if any(len(entries) < 20 for entries in query_by_class.values()):
+        raise ValueError("dev_stream에 클래스별 query 샘플 20개 이상이 필요합니다.")
+
+    blind_samples: dict[str, BlindSample] = {}
+
+    def to_blind_sample(entry: dict) -> BlindSample:
+        sample_id = entry["sample_id"]
+        if sample_id not in blind_samples:
+            image = train_images[_mnist_train_index(entry, len(train_images))]
+            blind_samples[sample_id] = BlindSample(
+                sample_id=sample_id,
+                image=image,
+                stroke_clue_available=False,
+                provenance=make_image_provenance(
+                    original_hw=image.shape,
+                    processed_hw=image.shape,
+                    preprocess_profile_id="mnist-raw-v1",
+                    image_sha256=sha256_image(image),
+                ),
+            )
+        return blind_samples[sample_id]
+
+    totals = {
+        "B0": {"correct": 0, "predictions": 0, "nan": 0},
+        "B1": {"correct": 0, "predictions": 0, "nan": 0},
+    }
+    baselines = (
+        ("B0", PixelKNNBaseline),
+        ("B1", HOGKNNBaseline),
+    )
+    with tempfile.TemporaryDirectory(prefix="foveacore-smoke-") as temp_dir:
+        memory_path = Path(temp_dir) / "memory.json"
+        for episode_index in range(episodes):
+            seed = DEFAULT_SEEDS["episode_seed"] + episode_index
+            query_rng = random.Random(seed)
+            episode_queries = [
+                entry
+                for class_id in range(10)
+                for entry in query_rng.sample(query_by_class[class_id], 20)
+            ]
+            # EpisodeSampler 계약(후보 총합 < 10,000, D1.md REQ-P0-07)에 따라
+            # 에피소드마다 클래스당 유한 후보 집합을 선정해 전달한다.
+            candidate_rng = random.Random(seed)
+            episode_candidates = {
+                class_id: candidate_rng.sample(
+                    support_candidates[class_id],
+                    min(len(support_candidates[class_id]), 8),
+                )
+                for class_id in range(10)
+            }
+            episode = EpisodeSampler(seed=seed).sample(
+                tuple(range(10)),
+                episode_candidates,
+                episode_queries,
+            )
+            support = [
+                (to_blind_sample(entry), class_id)
+                for class_id, entry in episode.support.items()
+            ]
+            for name, baseline_type in baselines:
+                baseline = baseline_type().fit(support)
+                for entry in episode.query:
+                    sample = to_blind_sample(entry)
+                    with ReadOnlyInferenceGuard().infer(
+                        baseline, memory_path=memory_path
+                    ):
+                        prediction = baseline.predict(sample)
+                    actual = int(
+                        train_labels[
+                            _mnist_train_index(entry, len(train_images))
+                        ]
+                    )
+                    totals[name]["predictions"] += 1
+                    try:
+                        finite = bool(np.isfinite(prediction))
+                    except TypeError:
+                        finite = False
+                    if not finite:
+                        totals[name]["nan"] += 1
+                    elif int(prediction) == actual:
+                        totals[name]["correct"] += 1
+
+    for name in ("B0", "B1"):
+        result = totals[name]
+        accuracy = result["correct"] / result["predictions"]
+        print(
+            f"{name}: accuracy={accuracy:.6f} "
+            f"predictions={result['predictions']} NaN={result['nan']} "
+            "stop_reason=N/A"
+        )
 
 
 def _validate_data_integrity(out_dir: Path) -> tuple[list[str], list[str]]:
@@ -140,6 +275,7 @@ def main(argv=None) -> int:
 
     p_smoke = sub.add_parser("smoke-baseline")
     p_smoke.add_argument("--episodes", type=int, default=3)
+    p_smoke.add_argument("--data-dir", default=None)
 
     args = parser.parse_args(argv)
 
@@ -227,8 +363,15 @@ def main(argv=None) -> int:
         return 0
 
     if args.command == "smoke-baseline":
-        print("smoke-baseline: 미구현 (T5/T8에서 구현 예정)")
-        return 2
+        if args.data_dir is None:
+            print("ERROR: smoke-baseline requires --data-dir")
+            return 1
+        try:
+            _run_smoke_baseline(Path(args.data_dir), args.episodes)
+        except Exception as exc:
+            print(f"ERROR: {exc}")
+            return 1
+        return 0
 
     return 2
 
