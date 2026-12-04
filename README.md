@@ -16,7 +16,7 @@ Phase 0~7 동안 생성되는 주요 문서·산출물:
 | 문서 | 역할 | 생성 시점 |
 |---|---|---|
 | `README.md` (이 문서) | 프로젝트 개요·구조·생성 문서 포인터 | T0 |
-| `STATE.md` | 현재 단계·버전(v1.9.3)·보류 사항 | T0 |
+| `STATE.md` | 다음 작업 진행을 위한 현재 상태 기록(세션 인계용 간결 기록) — 갱신은 다음 git 작업 시 함께 커밋 | T0 |
 | `locks/phase0_requirements.lock` | T0 시점 의존성 `pip freeze` 스냅샷 | T0 |
 | `configs/phase0.yaml` | Phase 0 통합 설정(seed·분할·Smoke 규격) | T0/T1 |
 | `data/raw/` | MNIST 원본 (SHA-256 검증 필수) | T3 |
