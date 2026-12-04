@@ -1,10 +1,14 @@
 """REQ-P0-10 smoke-baseline artifact integration tests."""
 
 import json
+from pathlib import Path
 
 import numpy as np
 
 import foveacore.__main__ as cli
+from foveacore.evaluation.artifacts import is_git_dirty
+
+_PROJECT_ROOT = Path(cli.__file__).resolve().parents[2]
 
 
 def _synthetic_smoke_data():
@@ -73,7 +77,7 @@ def test_smoke_baseline_writes_standard_artifacts(tmp_path, monkeypatch, capsys)
     manifest = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
     assert manifest["run_status"] == "SUCCESS"
     assert manifest["failure_reason"] is None
-    assert manifest["git_dirty"] is True
+    assert manifest["git_dirty"] == is_git_dirty(_PROJECT_ROOT)
     assert set(manifest["seeds"]) == {
         "split_seed",
         "episode_seed",

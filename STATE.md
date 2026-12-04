@@ -1,8 +1,8 @@
 # STATE.md
-- Phase: 0 / `REQ-P0-01`~`REQ-P0-10` G3 구현·시험 완료 + `REQ-P0-10` G3-Gate PASS 기록 — 진입 게이트 1~10 판정 대기 (`REQ-P0-09` G3-Gate PASS 확정 포함)
-- Gate: `REQ-P0-10` G3-Gate — C-Gate 7/7 + `G3-01`~`G3-11` 전 항목 `PASS` (2026-12-05 검토, `I2.md` 기록). 증거: `TC-U-15` 14 passed/0 skip, 전체 회귀 **574 passed/0 FAIL/0 skip** 564.86s (`3992cc7` 내용, RTX 4060 8GB/드라이버 580.196.07), 로그 `tmp_ai/logs/g3-req10-regression.log`
-- 브랜치: `verify`=`step3`(본 기록 커밋, FF 동기) — origin 대비 10커밋, 푸시 승인 대기; `phase0`=`c8f64a3`(동기화 대기)
-- 완료: `REQ-P0-10` G3 순서 1~5 — ①분류(미구현) ②명세 점검(충분) ③구현(`statistics.py`·`artifacts.py`·smoke 통합·preregistration) ④검증(단위 25 passed + 회귀 574 passed) ⑤기록(`I2`/`R3`/`T2`/`T7`/`D5`/`STATE`) — 구현 커밋 `3992cc7`, G3-Gate 검토 기록은 본 커밋에 포함
-- 미해결: `origin/verify` 푸시(승인 대기), `phase0` 동기화(승인 후), 진입 게이트 1~10 판정(사용자), `TC-S-01`/`TC-S-02`/`TC-S-03` 공식 평가 경로 실행 판정(`T2` PENDING)
-- 다음: `origin/verify` 푸시(승인 후) → `phase0` 동기화(승인 후) → 진입 게이트 1~10 판정·Phase 0 완료 판정 → Phase 1 진입
+- Phase: 0 / **진입 게이트 1~10 전항목 `PASS` 판정 완료** — 게이트 5·8 신규 테스트 + `test_smoke.py` 정정 **미커밋**, 기록 커밋·Phase 0 완료 판정 대기
+- Gate: 진입 게이트 1~10 전부 `PASS` (2026-12-05, `T7.md` 기입) — 게이트 5: `TC-S-02`(`tests/test_tc_s02.py`, fresh process 2회·GPU 출력 최대 편차 0.0·`Peak VRAM`/`RAM` 분포 기록, `tmp_ai/logs/tc_s02-comparison.json`), 게이트 8: `TC-S-01`(`tests/test_tc_s01.py` 9 passed — 7종 실패 복구 + `python -O` + 원자적 보존). 전체 회귀 **584 passed/0 FAIL/0 skip** 560.26s (`step3` 워킹트리=`6a468b6`+`test_smoke.py` 정정, RTX 4060), 로그 `tmp_ai/logs/gates-regression-retry.log`
+- 브랜치: `step3`=`6a468b6`(+`test_smoke.py` 정정 미커밋) — `verify`=`phase0`=`296add8` 동기화 완료. 푸시 방침: `verify`·`step3`은 임시 브랜치로 미푸시, 원격 반영은 `phase0`만 (사용자 지정)
+- 완료: 게이트 5·8 해소(`TC-S-02`/`TC-S-01` 신규 프로토콜 테스트), `T7.md` 게이트 1~10 `PASS` 기입, `validate --config configs/phase0.yaml` PASS 실측, smoke 재검증(quick+full 동일 결과·표준 산출물 12종, `tmp_ai/logs/gate6-smoke-{quick,full}-reverify.log`), `T2.md` `TC-S-01`/`TC-S-02` `PASS` 기입
+- 미해결: 커밋 1건(`test_smoke.py` 정정 + `T7.md` 기록, 승인 필요), `phase0` 동기화·푸시(승인 후), **Phase 0 완료 판정(사용자)**
+- 다음: 커밋(승인 후) → `phase0` 동기화(승인 후) → Phase 0 완료 판정(사용자) → `phase0` 푸시(필요 시 승인) → Phase 1 착수
 - 주의: Git 조작은 매 단계 명시 승인 필요; Git 작업은 general 서브에이전트 위임
